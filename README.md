@@ -4,6 +4,32 @@ Este é um microsserviço em Python para transcrição de áudio assíncrona usa
 
 O serviço foi projetado para ser robusto, escalável e seguro, processando uma fila de trabalhos de transcrição, publicando os resultados e tratando os dados de acordo com a LGPD.
 
+## Diagrama de Arquitetura
+
+O diagrama abaixo ilustra o fluxo de processamento do serviço:
+
+```mermaid
+sequenceDiagram
+    participant InputSQS as Fila de Entrada (SQS)
+    participant WorkerWhisper as Worker (Este Serviço)
+    participant S3Bucket as Bucket de Áudios (S3)
+    participant OutputSQS as Fila de Saída (SQS)
+
+    InputSQS->>+WorkerWhisper: 1. Nova mensagem com URL do áudio
+    WorkerWhisper->>+S3Bucket: 2. Baixar áudio do S3
+    S3Bucket-->>-WorkerWhisper: 3. Retorna o arquivo de áudio
+    
+    WorkerWhisper->>WorkerWhisper: 4. Transcreve o áudio com Faster Whisper
+    
+    WorkerWhisper->>+OutputSQS: 5. Publica o resultado (transcrição)
+    
+    WorkerWhisper->>+S3Bucket: 6. Deleta o áudio original (LGPD)
+    S3Bucket-->>-WorkerWhisper: 7. Confirmação de deleção
+    
+    WorkerWhisper->>+InputSQS: 8. Deleta a mensagem original da fila
+    InputSQS-->>-WorkerWhisper: 9. Confirmação de deleção
+```
+
 ## Funcionalidades
 
 - **Processamento Assíncrono**: Consome mensagens de uma fila SQS de entrada.
@@ -114,15 +140,20 @@ whisper-transcriber-service/
     [2025-10-15 12:00:10] [INFO] ✅ Mensagem processada com sucesso
     ```
 
-## Fluxo de Processamento
+## Fluxo de Processamento Detalhado
 
-1.  O serviço escuta a fila `INPUT_SQS_QUEUE_URL`.
-2.  Ao receber uma mensagem, valida o `token` de segurança.
-3.  Baixa o áudio do S3 especificado em `audioUrl`.
-4.  Transcreve o áudio usando `faster-whisper`.
-5.  Calcula a duração do áudio.
-6.  Cria uma nova mensagem com a transcrição e a duração.
-7.  Publica o resultado na fila `OUTPUT_SQS_QUEUE_URL`.
-8.  Deleta o áudio original do bucket S3.
-9.  Deleta a mensagem da fila de entrada.
-10. Em caso de erro, a mensagem não é deletada e pode ser reprocessada.
+1.  **Consumo da Fila de Entrada**: O serviço monitora continuamente a `INPUT_SQS_QUEUE_URL` para novas mensagens.
+2.  **Validação da Mensagem**: Ao receber uma mensagem, o serviço:
+    - Valida o corpo da mensagem contra o modelo `InputMessageModel`.
+    - Verifica o `token` de segurança para garantir que a mensagem é de uma fonte confiável.
+3.  **Download do Áudio**: O áudio especificado no campo `audioUrl` é baixado do S3 para um diretório temporário no container.
+4.  **Transcrição com Faster Whisper**: O arquivo de áudio é processado pelo modelo `faster-whisper`. O serviço é otimizado para usar GPU (`cuda`) se disponível, caso contrário, recorre à CPU.
+5.  **Cálculo de Duração**: A duração do áudio é extraída usando `ffmpeg`.
+6.  **Pós-processamento**:
+    - Uma nova mensagem, formatada segundo o modelo `OutputMessageModel`, é criada contendo a transcrição, a duração e outros metadados.
+    - O resultado é publicado na `OUTPUT_SQS_QUEUE_URL`.
+    - O arquivo de áudio original é deletado do bucket S3 para conformidade com a LGPD.
+    - A mensagem original é deletada da `INPUT_SQS_QUEUE_URL` para evitar reprocessamento.
+7.  **Tratamento de Erros**:
+    - **Erros de Validação**: Se a mensagem for inválida (JSON mal formatado, token incorreto), ela é imediatamente deletada da fila de entrada para evitar bloqueios.
+    - **Erros Operacionais**: Se ocorrer um erro durante o download, transcrição ou publicação, a mensagem **não** é deletada da fila de entrada. Ela permanecerá visível para ser reprocessada após o tempo de visibilidade da fila expirar, garantindo a robustez do sistema.
