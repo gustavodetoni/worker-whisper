@@ -1,0 +1,6 @@
+boto3
+faster-whisper
+ffmpeg-python
+python-dotenv
+loguru
+pydantic

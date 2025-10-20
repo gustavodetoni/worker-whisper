@@ -1,0 +1,101 @@
+"""
+Módulo principal do worker, responsável por orquestrar o processamento de mensagens.
+"""
+
+import time
+import os
+
+from app.core import config
+from app.core.logger import logger
+from app.core.security import validate_security_token
+from app.aws import sqs_client, s3_client
+from app.services import transcriber, post_processor
+from app.utils import audio_utils, json_utils
+from app.models.message_model import InputMessageModel, OutputMessageModel
+from app.utils.exceptions import SecurityTokenError, TranscriptionError, S3DownloadError
+
+
+def process_single_message(message: dict):
+    """
+    Processa uma única mensagem SQS.
+
+    Args:
+        message: O objeto da mensagem recebido do SQS.
+    """
+    receipt_handle = message["ReceiptHandle"]
+    local_audio_path = None
+    transcription_id = "N/A"
+
+    try:
+        body = json_utils.parse_json(message["Body"])
+        input_data = InputMessageModel.model_validate(body)
+        transcription_id = input_data.transcription_id
+        logger.info(f"Processando mensagem para transcriptionId: {transcription_id}")
+
+        validate_security_token(input_data.token)
+
+        local_audio_path = s3_client.download_audio_from_s3(input_data.audio_url)
+
+        transcription_text = transcriber.transcribe_audio(
+            file_path=local_audio_path, language=input_data.language
+        )
+
+        duration = audio_utils.get_audio_duration(local_audio_path)
+
+        output_data = OutputMessageModel(
+            userId=input_data.user_id,
+            squadId=input_data.squad_id,
+            transcriptionId=input_data.transcription_id,
+            categories=input_data.categories,
+            transcription=transcription_text,
+            duration=duration,
+            language=input_data.language,
+        )
+
+        post_processor.handle_successful_processing(
+            output_data=output_data,
+            original_s3_url=input_data.audio_url,
+            local_audio_path=local_audio_path,
+            receipt_handle=receipt_handle,
+        )
+
+    except (ValueError, TypeError, SecurityTokenError) as e:
+        logger.error(
+            f"Erro de validação irrecuperável para a mensagem. Mensagem será deletada. Erro: {e}"
+        )
+        sqs_client.delete_message(config.INPUT_SQS_QUEUE_URL, receipt_handle)
+
+    except (S3DownloadError, TranscriptionError, Exception) as e:
+        logger.error(
+            f"Erro operacional ao processar transcriptionId '{transcription_id}'. A mensagem será mantida na fila. Erro: {e}"
+        )
+
+    finally:
+        if local_audio_path and os.path.exists(local_audio_path):
+            try:
+                os.remove(local_audio_path)
+                logger.debug(f"Arquivo local de cleanup removido: {local_audio_path}")
+            except OSError as e:
+                logger.warning(f"Falha ao remover arquivo local no cleanup: {e}")
+
+
+def start_processing_loop():
+    """
+    Inicia o loop infinito para consumir e processar mensagens da fila SQS.
+    """
+    logger.info("🚀 Aguardando mensagens na fila...")
+    while True:
+        try:
+            messages = sqs_client.receive_messages(config.INPUT_SQS_QUEUE_URL)
+            if not messages:
+                logger.debug("Nenhuma mensagem recebida, aguardando...")
+                continue
+
+            for message in messages:
+                process_single_message(message)
+
+        except Exception as e:
+            logger.critical(
+                f"Erro inesperado no loop principal: {e}. Reiniciando em 10 segundos..."
+            )
+            time.sleep(10)

@@ -1,0 +1,20 @@
+version: '3.8'
+
+services:
+  whisper-transcriber:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: whisper-transcriber-service
+    env_file:
+      - .env
+    volumes:
+      - .:/app
+    # Para usar a GPU, descomente a seção abaixo e garanta que o NVIDIA Container Toolkit está instalado.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
