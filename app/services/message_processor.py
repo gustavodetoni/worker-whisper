@@ -9,7 +9,7 @@ from app.core import config
 from app.core.logger import logger
 from app.core.security import validate_security_token
 from app.aws import sqs_client, s3_client
-from app.services import transcriber, post_processor
+from app.services import transcriber, post_processor, webhook_service
 from app.utils import audio_utils, json_utils
 from app.models.message_model import InputMessageModel, OutputMessageModel
 from app.utils.exceptions import SecurityTokenError, TranscriptionError, S3DownloadError
@@ -32,6 +32,10 @@ def process_single_message(message: dict):
         transcription_id = input_data.transcription_id
         logger.info(f"Processando mensagem para transcriptionId: {transcription_id}")
 
+        webhook_service.send_webhook_update(
+            transcription_id=transcription_id, status="TRANSCRIBING"
+        )
+
         validate_security_token(input_data.token)
 
         local_audio_path = s3_client.download_audio_from_s3(input_data.audio_url)
@@ -50,6 +54,11 @@ def process_single_message(message: dict):
             transcription=transcription_text,
             duration=duration,
             language=input_data.language,
+            status="CATEGORIZING",
+        )
+
+        webhook_service.send_webhook_update(
+            transcription_id=output_data.transcription_id, status=output_data.status
         )
 
         post_processor.handle_successful_processing(

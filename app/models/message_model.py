@@ -3,7 +3,7 @@ Modelos de dados Pydantic para validação e estruturação das mensagens SQS.
 """
 
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import List, Optional, Literal
 
 
 class CategoryModel(BaseModel):
@@ -45,3 +45,6 @@ class OutputMessageModel(BaseModel):
     transcription: str = Field(..., description="Texto transcrito do áudio.")
     duration: float = Field(..., description="Duração do áudio em segundos.")
     language: str = Field(..., description="Idioma em que a transcrição foi realizada.")
+    status: Literal["CATEGORIZING"] = Field(
+        default="CATEGORIZING", description="Status da transcrição."
+    )
