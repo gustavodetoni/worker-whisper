@@ -25,6 +25,12 @@ class S3DownloadError(Exception):
     pass
 
 
+class OperationalError(Exception):
+    """Lançada para erros operacionais que podem ser transitórios."""
+
+    pass
+
+
 class SecurityTokenError(Exception):
     """Lançada quando o token de segurança é inválido ou ausente."""
 

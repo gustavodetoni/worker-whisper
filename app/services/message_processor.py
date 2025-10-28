@@ -2,17 +2,18 @@
 Módulo principal do worker, responsável por orquestrar o processamento de mensagens.
 """
 
-import time
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 
+from app.aws import s3_client, sqs_client
 from app.core import config
 from app.core.logger import logger
 from app.core.security import validate_security_token
-from app.aws import sqs_client, s3_client
-from app.services import transcriber, post_processor, webhook_service
-from app.utils import audio_utils, json_utils
 from app.models.message_model import InputMessageModel, OutputMessageModel
-from app.utils.exceptions import SecurityTokenError, TranscriptionError, S3DownloadError
+from app.services import post_processor, transcriber, webhook_service
+from app.utils import audio_utils, json_utils
+from app.utils.exceptions import S3DownloadError, SecurityTokenError, TranscriptionError
 
 
 def process_single_message(message: dict):
@@ -78,6 +79,9 @@ def process_single_message(message: dict):
         logger.error(
             f"Erro operacional ao processar transcriptionId '{transcription_id}'. A mensagem será mantida na fila. Erro: {e}"
         )
+        webhook_service.send_error_webhook(
+            transcription_id=transcription_id, status="ERROR", error=e
+        )
 
     finally:
         if local_audio_path and os.path.exists(local_audio_path):
@@ -88,23 +92,37 @@ def process_single_message(message: dict):
                 logger.warning(f"Falha ao remover arquivo local no cleanup: {e}")
 
 
+MAX_CONCURRENT_TASKS = int(os.getenv("MAX_CONCURRENT_TASKS", 4))
+
+
 def start_processing_loop():
     """
-    Inicia o loop infinito para consumir e processar mensagens da fila SQS.
+    Inicia o loop para consumir e processar mensagens da fila SQS de forma concorrente.
     """
-    logger.info("🚀 Aguardando mensagens na fila...")
-    while True:
-        try:
-            messages = sqs_client.receive_messages(config.INPUT_SQS_QUEUE_URL)
-            if not messages:
-                logger.debug("Nenhuma mensagem recebida, aguardando...")
-                continue
+    logger.info(
+        f"🚀 Aguardando mensagens na fila... (Processamento concorrente: {MAX_CONCURRENT_TASKS} tasks)"
+    )
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_TASKS) as executor:
+        while True:
+            try:
+                max_messages_to_fetch = min(MAX_CONCURRENT_TASKS, 10)
+                messages = sqs_client.receive_messages(
+                    config.INPUT_SQS_QUEUE_URL, max_messages=max_messages_to_fetch
+                )
 
-            for message in messages:
-                process_single_message(message)
+                if not messages:
+                    logger.debug("Nenhuma mensagem recebida, aguardando...")
+                    time.sleep(5)
+                    continue
 
-        except Exception as e:
-            logger.critical(
-                f"Erro inesperado no loop principal: {e}. Reiniciando em 10 segundos..."
-            )
-            time.sleep(10)
+                logger.info(
+                    f"Recebido {len(messages)} mensagens. Enviando para processamento..."
+                )
+                for message in messages:
+                    executor.submit(process_single_message, message)
+
+            except Exception as e:
+                logger.critical(
+                    f"Erro inesperado no loop principal: {e}. Reiniciando em 10 segundos..."
+                )
+                time.sleep(10)

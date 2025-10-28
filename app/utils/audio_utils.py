@@ -3,6 +3,7 @@ Utilitários para processamento de arquivos de áudio.
 """
 
 import ffmpeg
+
 from app.core.logger import logger
 
 
@@ -14,10 +15,8 @@ def get_audio_duration(file_path: str) -> float:
         file_path: O caminho para o arquivo de áudio local.
 
     Returns:
-        A duração do áudio em segundos (float).
-
-    Lança:
-        ffmpeg.Error: Se houver um erro ao processar o arquivo com ffmpeg.
+        A duração do áudio em segundos (float). Retorna 0.0 se a duração
+        não puder ser determinada.
     """
     try:
         logger.debug(f"Calculando duração do áudio para: {file_path}")
@@ -26,12 +25,13 @@ def get_audio_duration(file_path: str) -> float:
         logger.debug(f"Duração calculada: {duration:.2f}s")
         return duration
     except ffmpeg.Error as e:
-        logger.error(
-            f"Erro do ffmpeg ao obter a duração do áudio {file_path}: {e.stderr}"
+        logger.warning(
+            f"Não foi possível calcular a duração do áudio para {file_path}. "
+            f"Retornando 0.0. Erro FFmpeg: {e.stderr.decode('utf-8', errors='ignore')}"
         )
-        raise
+        return 0.0
     except (KeyError, ValueError) as e:
-        logger.error(f"Formato de probe inesperado para o arquivo {file_path}: {e}")
-        raise ValueError(
-            "Não foi possível extrair a duração do arquivo de áudio."
-        ) from e
+        logger.warning(
+            f"Formato de probe inesperado para {file_path}. Retornando 0.0. Erro: {e}"
+        )
+        return 0.0

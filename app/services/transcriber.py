@@ -10,7 +10,6 @@ from app.core.logger import logger
 from app.utils.exceptions import TranscriptionError
 from app.utils.time_utils import timer
 
-
 if torch.cuda.is_available():
     DEVICE = "cuda"
     COMPUTE_TYPE = "float16"
